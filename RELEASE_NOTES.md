@@ -1,3 +1,3 @@
-• İşaretlemede Doldur aracı 🪣: tıkladığın alanı seçili renkle boyar (arka planı boyamak için ideal)
-• Birleştirilen görüntülerin arka planı artık koyu (#191919)
-• Ekran görüntülerini birleştirme: "Birleştirme Başlat" ya da gözlere sürükle-bırak
+• Ekran kaydı düzeltildi: durdurunca kayıt artık kaybolmuyor; kaydedilince Finder'da gösterilir
+• Kayıt kaydedilemezse sebebi uyarı penceresinde yazar
+• İşaretlemede her zaman görünen "Masaüstüne Kaydet" düğmesi (⇧⌘S)

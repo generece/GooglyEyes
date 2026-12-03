@@ -1891,17 +1891,23 @@ final class RegionRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         DispatchQueue.main.async { self.onError?(error.localizedDescription) }
     }
 
-    func stop(_ completion: @escaping (URL?) -> Void) {
-        guard let st = stream else { completion(nil); return }
+    /// Kaydı bitirir. Dosya tamamen yazılana kadar kaydedici kendini bellekte tutar
+    /// (zayıf referans kullanılırsa durdurunca nesne silinip kayıt sessizce kayboluyordu).
+    func stop(_ completion: @escaping (URL?, String?) -> Void) {
+        guard let st = stream else { completion(nil, "Kayıt zaten durmuş"); return }
         stream = nil
-        st.stopCapture { [weak self] _ in
-            guard let self = self else { return }
+        st.stopCapture { _ in
             self.queue.async {
                 guard self.started, let writer = self.writer else {
-                    self.writer?.cancelWriting(); completion(nil); return
+                    self.writer?.cancelWriting()
+                    completion(nil, "Hiç görüntü alınamadı. Ekran Kaydı iznini kontrol et (Ayarlar → Genel).")
+                    return
                 }
                 self.input?.markAsFinished()
-                writer.finishWriting { completion(writer.status == .completed ? self.url : nil) }
+                writer.finishWriting {
+                    if writer.status == .completed { completion(self.url, nil) }
+                    else { completion(nil, writer.error?.localizedDescription ?? "Video dosyası tamamlanamadı") }
+                }
             }
         }
     }
@@ -2090,18 +2096,24 @@ extension AppDelegate {
         recorderBox = nil
         let asGIF = Pref.recordFormat == 1
         if asGIF { toast("GIF hazırlanıyor…", duration: 4) }
-        rec.stop { [weak self] url in
+        toast("Kayıt kaydediliyor…", duration: 6)
+        rec.stop { url, err in
             guard let url = url else {
-                DispatchQueue.main.async { self?.toast("Kayıt boş, kaydedilmedi") }
+                DispatchQueue.main.async { self.alert("Kayıt kaydedilemedi", err ?? "Bilinmeyen hata") }
                 return
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 var out = url
+                var gifFailed = false
                 if asGIF {
                     let gif = url.deletingPathExtension().appendingPathExtension("gif")
                     if GIFMaker.convert(url, to: gif) { out = gif; try? FileManager.default.removeItem(at: url) }
+                    else { gifFailed = true }                    // GIF olmazsa en azından MP4 kalsın
                 }
-                DispatchQueue.main.async { self?.finishRecording(out) }
+                DispatchQueue.main.async {
+                    self.finishRecording(out)
+                    if gifFailed { self.alert("GIF oluşturulamadı", "Kayıt MP4 olarak kaydedildi.") }
+                }
             }
         }
     }
@@ -2123,7 +2135,8 @@ extension AppDelegate {
         pb.writeObjects([dest as NSURL])
         lastChangeCount = pb.changeCount
         surprise(0.8)
-        toast("\(ext.uppercased()) masaüstüne kaydedildi ✓")
+        toast("\(ext.uppercased()) masaüstüne kaydedildi ✓", duration: 3)
+        NSWorkspace.shared.activateFileViewerSelecting([dest])     // nerede olduğu görünsün
     }
 }
 
@@ -3972,14 +3985,14 @@ final class AnnotationWindowController: NSWindowController, NSWindowDelegate {
         let ptSize = NSSize(width: cv.pixelSize.width / 2, height: cv.pixelSize.height / 2)
         let maxW = screen.width * 0.85, maxH = screen.height * 0.85 - 56
         let s = min(1, maxW / max(ptSize.width + 40, 1), maxH / max(ptSize.height + 40, 1))
-        let size = NSSize(width: max(1100, (ptSize.width + 40) * s), height: max(440, (ptSize.height + 40) * s + 56))
+        let size = NSSize(width: max(1220, (ptSize.width + 40) * s), height: max(440, (ptSize.height + 40) * s + 56))
 
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: [.titled, .closable, .resizable, .miniaturizable],
                            backing: .buffered, defer: false)
         win.title = "Googly İşaretle"
         win.isReleasedWhenClosed = false
-        win.minSize = NSSize(width: 1060, height: 360)
+        win.minSize = NSSize(width: 1180, height: 360)
         win.center()
         super.init(window: win)
         win.delegate = self
@@ -4080,8 +4093,13 @@ final class AnnotationWindowController: NSWindowController, NSWindowDelegate {
         status.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let saveDesk = NSButton(title: "Masaüstüne Kaydet", target: self, action: #selector(saveToDesktopOnly))
+        saveDesk.bezelStyle = .rounded
+        saveDesk.toolTip = "Panoya da kopyalar (⇧⌘S)"
+        saveDesk.keyEquivalent = "s"
+        saveDesk.keyEquivalentModifierMask = [.command, .shift]
         let bar = NSStackView(views: [tools, colors, NSTextField(labelWithString: "Boyut"), slider,
-                                      spacer, status, undoButton, clear, save])
+                                      spacer, status, undoButton, clear, saveDesk, save])
         bar.spacing = 10
         bar.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -4251,6 +4269,20 @@ final class AnnotationWindowController: NSWindowController, NSWindowDelegate {
     @objc func widthChanged(_ s: NSSlider) { canvas.lineWidth = CGFloat(s.doubleValue) }
     @objc func undo() { canvas.undoLast() }
     @objc func clearAll() { canvas.clearAll() }
+
+    /// Ayardaki tercihten bağımsız: panoya kopyala + masaüstüne kaydet
+    @objc func saveToDesktopOnly() {
+        guard let png = canvas.renderPNG() else { return }
+        Output.toClipboard(png: png)
+        if let err = Output.saveToDesktop(png: png, prefix: "Googly İşaretli") {
+            status.stringValue = "Kaydedilemedi: \(err)"
+            canvas.showFlash("Kaydedilemedi", ok: false)
+        } else {
+            status.stringValue = "Masaüstüne kaydedildi ✓ (panoya da kopyalandı)"
+            canvas.showFlash("✓ Masaüstüne kaydedildi")
+            onSaved()
+        }
+    }
 
     @objc func save() {
         guard let png = canvas.renderPNG() else { return }
