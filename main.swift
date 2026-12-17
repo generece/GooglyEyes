@@ -2474,6 +2474,27 @@ enum VideoDownloader {
         return u
     }
 
+    /// Siteden gelen MP4'ü yeniden paketler (kayıpsız, -c copy). Instagram'ın dosyası QuickTime'da
+    /// "uyumsuz medya" uyarısı veriyor; aynı akışlar yeniden paketlenince uyarısız açılıyor.
+    static func remux(_ file: URL, ffmpeg: String) {
+        let tmp = file.deletingLastPathComponent().appendingPathComponent(".googly-remux-\(UUID().uuidString).mp4")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ffmpeg)
+        p.arguments = ["-v", "error", "-y", "-i", file.path, "-map", "0:v:0?", "-map", "0:a:0?",
+                       "-c", "copy", "-movflags", "+faststart", tmp.path]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        do {
+            try p.run(); p.waitUntilExit()
+            if p.terminationStatus == 0 {
+                _ = try FileManager.default.replaceItemAt(file, withItemAt: tmp)
+            } else {
+                try? FileManager.default.removeItem(at: tmp)   // olmazsa orijinal dosya kalır
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+        }
+    }
+
     /// İndirilenler'e MP4 olarak indirir; ffmpeg varsa en iyi görüntü + ses birleştirilir
     static func download(_ link: URL, completion: @escaping (Result<URL, Failure>) -> Void) {
         guard let bin = ytdlp else { completion(.failure(Failure(message: "yt-dlp bulunamadı. Terminal'de: brew install yt-dlp ffmpeg"))); return }
@@ -2509,7 +2530,9 @@ enum VideoDownloader {
                 p.waitUntilExit()
                 let path = String(decoding: o, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
                 if p.terminationStatus == 0, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-                    result = .success(URL(fileURLWithPath: path))
+                    let file = URL(fileURLWithPath: path)
+                    if let ff = ffmpeg { remux(file, ffmpeg: ff) }
+                    result = .success(file)
                 } else {
                     let msg = String(decoding: e, as: UTF8.self).split(separator: "\n")
                         .filter { $0.hasPrefix("ERROR") }.last.map(String.init) ?? "Bilinmeyen hata (kod \(p.terminationStatus))"
