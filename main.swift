@@ -2334,6 +2334,12 @@ extension AppDelegate: NSWindowDelegate {
             i.representedObject = urls
             m.addItem(i)
         }
+        m.addItem(.separator())
+        let ann = NSMenuItem(title: urls.count == 1 ? "Görseli İşaretle…" : "Görselleri İşaretle (\(urls.count))…",
+                             action: #selector(annotateDroppedFiles(_:)), keyEquivalent: "")
+        ann.target = self
+        ann.representedObject = urls
+        m.addItem(ann)
         if urls.count >= 2 {
             m.addItem(.separator())
             for (title, tag) in [("Yan yana birleştir", 1), ("Alt alta birleştir", 0)] {
@@ -2346,6 +2352,14 @@ extension AppDelegate: NSWindowDelegate {
         }
         let y = button.isFlipped ? button.bounds.maxY + 4 : -4
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
+    }
+
+    /// Bırakılan her görseli kendi işaretleme penceresinde açar
+    @objc func annotateDroppedFiles(_ sender: NSMenuItem) {
+        guard let urls = sender.representedObject as? [URL] else { return }
+        let imgs = urls.compactMap { NSImage(contentsOf: $0) }.filter { $0.size.width > 0 }
+        if imgs.isEmpty { toast("Görsel açılamadı"); return }
+        imgs.forEach { openAnnotator(with: $0) }
     }
 
     @objc func mergeDroppedFiles(_ sender: NSMenuItem) {

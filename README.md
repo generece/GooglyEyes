@@ -25,6 +25,7 @@ macOS menü çubuğunda duran, mouse'u takip eden googly gözler. Bölge ekran g
 
 **İşaretleme**
 - Gözlere tıkla → *Panodaki Görseli Aç ve İşaretle*
+- Ya da bir görseli gözlere sürükle → *Görseli İşaretle…* (birden fazla görsel bırakılırsa her biri ayrı pencerede açılır)
 - Kalem, ok (sivri / yumuşak, düz / eğri), kutu, fosforlu kalem, yazı (Yuvarlak / Montserrat), numaralı işaret, pikselleştirme, bulanıklaştırma
 - Silgi: bütün işareti ya da sadece dokunulan yeri siler
 - Kırpma: kenar ve köşeleri sürükle, Enter ile uygula
