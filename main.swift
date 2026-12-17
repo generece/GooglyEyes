@@ -2483,11 +2483,12 @@ enum VideoDownloader {
                     "-P", dest.path, "-o", "%(title).60B_%(id)s.%(ext)s",
                     "--print", "after_move:filepath"]
         if let ff = ffmpeg {
-            // QuickTime'da açılsın diye önce H.264 + AAC
+            // QuickTime'da sorunsuz açılsın diye H.264 + AAC öncelikli; çözünürlük ikinci sırada
+            // (Instagram 1080p'yi yalnız VP9 veriyor; QuickTime VP9 açamıyor, o yüzden 720p H.264 seçilir)
             args += ["--ffmpeg-location", ff, "--merge-output-format", "mp4",
-                     "-f", "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b"]
+                     "-f", "bv*+ba/b", "-S", "vcodec:h264,res,acodec:aac"]
         } else {
-            args += ["-f", "b[ext=mp4]/b"]
+            args += ["-f", "b", "-S", "vcodec:h264,ext:mp4,res"]
         }
         args.append(link.absoluteString)
 
