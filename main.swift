@@ -167,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var forcedFearUntil: CFTimeInterval = 0
     var previousApp: NSRunningApplication?
     var annotationWindows: [AnnotationWindowController] = []
+    var videoDownloads = 0
     var lastDrawKey = ""
     var lastBusy: CFTimeInterval = 0
     var currentFPS: Double = 0
@@ -268,6 +269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             m.addItem(i)
         }
         m.addItem(item("Panodaki Görseli Aç ve İşaretle…", #selector(openAnnotatorFromClipboard)))
+        let video = item("Panodaki Bağlantıdan Video İndir", #selector(downloadVideoFromClipboard)); video.tag = 53
+        m.addItem(video)
         let collect = item("Birleştirme Başlat (birden fazla ekran görüntüsü)", #selector(toggleCollect)); collect.tag = 51
         m.addItem(collect)
         let mergeItem = NSMenuItem(title: "Birleştir", action: nil, keyEquivalent: ""); mergeItem.tag = 52
@@ -316,6 +319,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mi.isHidden = !collecting
             mi.isEnabled = collected.count >= 2
             mi.title = collected.count >= 2 ? "Birleştir (\(collected.count) görüntü)" : "Birleştir (en az 2 görüntü gerekli)"
+        }
+        if let v = menu.item(withTag: 53) {
+            v.isHidden = VideoDownloader.ytdlp == nil   // yt-dlp kurulu değilse seçenek görünmez
+            v.title = videoDownloads > 0 ? "Panodaki Bağlantıdan Video İndir (\(videoDownloads) indiriliyor…)" : "Panodaki Bağlantıdan Video İndir"
         }
         for (tag, action) in [(47, HotkeyAction.capture), (48, .color), (49, .ocr), (50, .record)] {
             guard let i = menu.item(withTag: tag) else { continue }
@@ -2292,7 +2299,7 @@ extension AppDelegate: NSWindowDelegate {
     /// Gözlerin bulunduğu menü çubuğu penceresini dosya bırakmaya hazırla
     func setupDropTarget() {
         guard let w = statusItem.button?.window else { return }
-        w.registerForDraggedTypes([.fileURL])
+        w.registerForDraggedTypes([.fileURL, .URL, .string])
         w.delegate = self
     }
 
@@ -2302,18 +2309,31 @@ extension AppDelegate: NSWindowDelegate {
         return urls.filter { ImageTools.isImage($0) }
     }
 
+    /// Tarayıcıdan sürüklenen bağlantı (yalnız yt-dlp kuruluysa)
+    func webURL(_ info: NSDraggingInfo) -> URL? {
+        guard VideoDownloader.ytdlp != nil else { return nil }
+        let pb = info.draggingPasteboard
+        if let u = (pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])?.first(where: { VideoDownloader.isWebURL($0) }) { return u }
+        return pb.string(forType: .string).flatMap { VideoDownloader.webURL(from: $0) }
+    }
+
     @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if imageURLs(sender).isEmpty, webURL(sender) != nil { surprise(0.7); return .copy }
         guard !imageURLs(sender).isEmpty else { return [] }
         surprise(0.7)
         return .copy
     }
 
     @objc func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        imageURLs(sender).isEmpty ? [] : .copy
+        (imageURLs(sender).isEmpty && webURL(sender) == nil) ? [] : .copy
     }
 
     @objc func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let urls = imageURLs(sender)
+        if urls.isEmpty, let link = webURL(sender) {
+            DispatchQueue.main.async { self.showLinkMenu(link) }
+            return true
+        }
         guard !urls.isEmpty else { return false }
         DispatchQueue.main.async { self.showFileMenu(urls) }
         return true
@@ -2354,6 +2374,49 @@ extension AppDelegate: NSWindowDelegate {
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
     }
 
+    func showLinkMenu(_ link: URL) {
+        guard let button = statusItem.button else { return }
+        let m = NSMenu()
+        let head = NSMenuItem(title: link.host ?? link.absoluteString, action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        m.addItem(head)
+        let i = NSMenuItem(title: "Videoyu İndir", action: #selector(downloadDroppedLink(_:)), keyEquivalent: "")
+        i.target = self
+        i.representedObject = link
+        m.addItem(i)
+        let y = button.isFlipped ? button.bounds.maxY + 4 : -4
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
+    }
+
+    @objc func downloadDroppedLink(_ sender: NSMenuItem) {
+        if let link = sender.representedObject as? URL { downloadVideo(link) }
+    }
+
+    @objc func downloadVideoFromClipboard() {
+        guard let s = NSPasteboard.general.string(forType: .string), let link = VideoDownloader.webURL(from: s) else {
+            alert("Panoda bağlantı yok", "Önce videonun bağlantısını kopyala (Instagram, YouTube, Pinterest…).")
+            return
+        }
+        downloadVideo(link)
+    }
+
+    func downloadVideo(_ link: URL) {
+        videoDownloads += 1
+        toast("Video indiriliyor… \(link.host ?? "")")
+        VideoDownloader.download(link) { [weak self] result in
+            guard let self = self else { return }
+            self.videoDownloads -= 1
+            switch result {
+            case .success(let file):
+                self.surprise(0.8)
+                self.toast("Video indirildi ✓ \(file.lastPathComponent)", duration: 2.5)
+                NSWorkspace.shared.activateFileViewerSelecting([file])
+            case .failure(let err):
+                self.alert("Video indirilemedi", err.message)
+            }
+        }
+    }
+
     /// Bırakılan her görseli kendi işaretleme penceresinde açar
     @objc func annotateDroppedFiles(_ sender: NSMenuItem) {
         guard let urls = sender.representedObject as? [URL] else { return }
@@ -2389,6 +2452,72 @@ extension AppDelegate: NSWindowDelegate {
                 self.surprise(0.6)
                 self.toast(urls.count == 1 ? "Hazır ✓ \(ok[0])" : "\(ok.count)/\(urls.count) dosya hazır ✓")
             }
+        }
+    }
+}
+
+// MARK: - Video indirme (yt-dlp + ffmpeg, Homebrew)
+
+enum VideoDownloader {
+    struct Failure: Error { let message: String }
+
+    static let searchDirs = ["/opt/homebrew/bin", "/usr/local/bin"]
+    static func tool(_ name: String) -> String? {
+        searchDirs.map { "\($0)/\(name)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    static var ytdlp: String? { tool("yt-dlp") }
+
+    static func isWebURL(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") && u.host != nil }
+    static func webURL(from s: String) -> URL? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.contains(" "), !t.contains("\n"), let u = URL(string: t), isWebURL(u) else { return nil }
+        return u
+    }
+
+    /// İndirilenler'e MP4 olarak indirir; ffmpeg varsa en iyi görüntü + ses birleştirilir
+    static func download(_ link: URL, completion: @escaping (Result<URL, Failure>) -> Void) {
+        guard let bin = ytdlp else { completion(.failure(Failure(message: "yt-dlp bulunamadı. Terminal'de: brew install yt-dlp ffmpeg"))); return }
+        let dest = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let ffmpeg = tool("ffmpeg")
+        var args = ["--no-playlist", "--no-progress", "--restrict-filenames",
+                    "-P", dest.path, "-o", "%(title).60B_%(id)s.%(ext)s",
+                    "--print", "after_move:filepath"]
+        if let ff = ffmpeg {
+            // QuickTime'da açılsın diye önce H.264 + AAC
+            args += ["--ffmpeg-location", ff, "--merge-output-format", "mp4",
+                     "-f", "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b"]
+        } else {
+            args += ["-f", "b[ext=mp4]/b"]
+        }
+        args.append(link.absoluteString)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = (searchDirs + ["/usr/bin", "/bin"]).joined(separator: ":")
+            p.environment = env
+            let out = Pipe(), err = Pipe()
+            p.standardOutput = out; p.standardError = err
+            var result: Result<URL, Failure>
+            do {
+                try p.run()
+                let o = out.fileHandleForReading.readDataToEndOfFile()
+                let e = err.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                let path = String(decoding: o, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
+                if p.terminationStatus == 0, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+                    result = .success(URL(fileURLWithPath: path))
+                } else {
+                    let msg = String(decoding: e, as: UTF8.self).split(separator: "\n")
+                        .filter { $0.hasPrefix("ERROR") }.last.map(String.init) ?? "Bilinmeyen hata (kod \(p.terminationStatus))"
+                    result = .failure(Failure(message: msg))
+                }
+            } catch {
+                result = .failure(Failure(message: error.localizedDescription))
+            }
+            DispatchQueue.main.async { completion(result) }
         }
     }
 }
