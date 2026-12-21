@@ -26,6 +26,7 @@ macOS menü çubuğunda duran, mouse'u takip eden googly gözler. Bölge ekran g
 **Video indirme** (isteğe bağlı, [yt-dlp](https://github.com/yt-dlp/yt-dlp) gerekir)
 - Bağlantıyı kopyala → gözlere tıkla → *Panodaki Bağlantıdan Video İndir*; ya da bağlantıyı gözlere sürükle → *Videoyu İndir*
 - Instagram, YouTube, Pinterest ve yt-dlp'nin desteklediği diğer siteler; video İndirilenler'e MP4 olarak iner
+- Sadece ses istersen: *Panodaki Bağlantıdan Sadece Ses İndir (MP3)* ya da sürükleyince *Sadece Sesi İndir (MP3)* (ffmpeg gerekir)
 - Kurulum: `brew install yt-dlp ffmpeg` (ffmpeg en yüksek kalite için; yoksa düşük kalite tek dosya iner). yt-dlp kurulu değilse seçenek görünmez
 - Yalnızca indirme hakkın olan videolar için kullan
 

@@ -271,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(item("Panodaki Görseli Aç ve İşaretle…", #selector(openAnnotatorFromClipboard)))
         let video = item("Panodaki Bağlantıdan Video İndir", #selector(downloadVideoFromClipboard)); video.tag = 53
         m.addItem(video)
+        let audio = item("Panodaki Bağlantıdan Sadece Ses İndir (MP3)", #selector(downloadAudioFromClipboard)); audio.tag = 54
+        m.addItem(audio)
         let collect = item("Birleştirme Başlat (birden fazla ekran görüntüsü)", #selector(toggleCollect)); collect.tag = 51
         m.addItem(collect)
         let mergeItem = NSMenuItem(title: "Birleştir", action: nil, keyEquivalent: ""); mergeItem.tag = 52
@@ -323,6 +325,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let v = menu.item(withTag: 53) {
             v.isHidden = VideoDownloader.ytdlp == nil   // yt-dlp kurulu değilse seçenek görünmez
             v.title = videoDownloads > 0 ? "Panodaki Bağlantıdan Video İndir (\(videoDownloads) indiriliyor…)" : "Panodaki Bağlantıdan Video İndir"
+        }
+        if let a = menu.item(withTag: 54) {
+            a.isHidden = !VideoDownloader.canExtractAudio   // MP3 için ffmpeg de gerekir
         }
         for (tag, action) in [(47, HotkeyAction.capture), (48, .color), (49, .ocr), (50, .record)] {
             guard let i = menu.item(withTag: tag) else { continue }
@@ -2384,6 +2389,12 @@ extension AppDelegate: NSWindowDelegate {
         i.target = self
         i.representedObject = link
         m.addItem(i)
+        if VideoDownloader.canExtractAudio {
+            let a = NSMenuItem(title: "Sadece Sesi İndir (MP3)", action: #selector(downloadDroppedLinkAudio(_:)), keyEquivalent: "")
+            a.target = self
+            a.representedObject = link
+            m.addItem(a)
+        }
         let y = button.isFlipped ? button.bounds.maxY + 4 : -4
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
     }
@@ -2392,27 +2403,34 @@ extension AppDelegate: NSWindowDelegate {
         if let link = sender.representedObject as? URL { downloadVideo(link) }
     }
 
-    @objc func downloadVideoFromClipboard() {
+    @objc func downloadDroppedLinkAudio(_ sender: NSMenuItem) {
+        if let link = sender.representedObject as? URL { downloadVideo(link, audioOnly: true) }
+    }
+
+    @objc func downloadVideoFromClipboard() { downloadFromClipboard(audioOnly: false) }
+    @objc func downloadAudioFromClipboard() { downloadFromClipboard(audioOnly: true) }
+
+    func downloadFromClipboard(audioOnly: Bool) {
         guard let s = NSPasteboard.general.string(forType: .string), let link = VideoDownloader.webURL(from: s) else {
             alert("Panoda bağlantı yok", "Önce videonun bağlantısını kopyala (Instagram, YouTube, Pinterest…).")
             return
         }
-        downloadVideo(link)
+        downloadVideo(link, audioOnly: audioOnly)
     }
 
-    func downloadVideo(_ link: URL) {
+    func downloadVideo(_ link: URL, audioOnly: Bool = false) {
         videoDownloads += 1
-        toast("Video indiriliyor… \(link.host ?? "")")
-        VideoDownloader.download(link) { [weak self] result in
+        toast("\(audioOnly ? "Ses" : "Video") indiriliyor… \(link.host ?? "")")
+        VideoDownloader.download(link, audioOnly: audioOnly) { [weak self] result in
             guard let self = self else { return }
             self.videoDownloads -= 1
             switch result {
             case .success(let file):
                 self.surprise(0.8)
-                self.toast("Video indirildi ✓ \(file.lastPathComponent)", duration: 2.5)
+                self.toast("\(audioOnly ? "Ses" : "Video") indirildi ✓ \(file.lastPathComponent)", duration: 2.5)
                 NSWorkspace.shared.activateFileViewerSelecting([file])
             case .failure(let err):
-                self.alert("Video indirilemedi", err.message)
+                self.alert(audioOnly ? "Ses indirilemedi" : "Video indirilemedi", err.message)
             }
         }
     }
@@ -2466,6 +2484,7 @@ enum VideoDownloader {
         searchDirs.map { "\($0)/\(name)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
     static var ytdlp: String? { tool("yt-dlp") }
+    static var canExtractAudio: Bool { ytdlp != nil && tool("ffmpeg") != nil }
 
     static func isWebURL(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") && u.host != nil }
     static func webURL(from s: String) -> URL? {
@@ -2496,14 +2515,17 @@ enum VideoDownloader {
     }
 
     /// İndirilenler'e MP4 olarak indirir; ffmpeg varsa en iyi görüntü + ses birleştirilir
-    static func download(_ link: URL, completion: @escaping (Result<URL, Failure>) -> Void) {
+    static func download(_ link: URL, audioOnly: Bool = false, completion: @escaping (Result<URL, Failure>) -> Void) {
         guard let bin = ytdlp else { completion(.failure(Failure(message: "yt-dlp bulunamadı. Terminal'de: brew install yt-dlp ffmpeg"))); return }
         let dest = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         let ffmpeg = tool("ffmpeg")
         var args = ["--no-playlist", "--no-progress", "--restrict-filenames",
                     "-P", dest.path, "-o", "%(title).60B_%(id)s.%(ext)s",
                     "--print", "after_move:filepath"]
-        if let ff = ffmpeg {
+        if audioOnly {
+            guard let ff = ffmpeg else { completion(.failure(Failure(message: "MP3 için ffmpeg gerekli. Terminal'de: brew install ffmpeg"))); return }
+            args += ["--ffmpeg-location", ff, "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        } else if let ff = ffmpeg {
             // QuickTime'da sorunsuz açılsın diye H.264 + AAC öncelikli; çözünürlük ikinci sırada
             // (Instagram 1080p'yi yalnız VP9 veriyor; QuickTime VP9 açamıyor, o yüzden 720p H.264 seçilir)
             args += ["--ffmpeg-location", ff, "--merge-output-format", "mp4",
@@ -2531,7 +2553,7 @@ enum VideoDownloader {
                 let path = String(decoding: o, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
                 if p.terminationStatus == 0, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
                     let file = URL(fileURLWithPath: path)
-                    if let ff = ffmpeg { remux(file, ffmpeg: ff) }
+                    if !audioOnly, let ff = ffmpeg { remux(file, ffmpeg: ff) }
                     result = .success(file)
                 } else {
                     let msg = String(decoding: e, as: UTF8.self).split(separator: "\n")
