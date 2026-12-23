@@ -211,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupDropTarget()
         installEditMenu()
 
+        observeVisibility()
         setFrameRate(60)
 
         // Ekranın herhangi bir yerinde tık: sol → sol göz, sağ → sağ göz
@@ -237,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func handleClick(_ e: NSEvent) {
+        guard pauseReasons.isEmpty else { return }
         noteActivity(CACurrentMediaTime())
         if capturing { return }
         if e.type == .leftMouseDown { leftEye.blink() } else { rightEye.blink() }
@@ -584,7 +586,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Animasyon
 
+    private var pauseReasons = Set<String>()
+
+    private func observeVisibility() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed = DistributedNotificationCenter.default()
+        func observe(_ center: NotificationCenter, _ name: Notification.Name,
+                     _ reason: String, _ paused: Bool) {
+            _ = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.setPaused(paused, reason: reason)
+            }
+        }
+        observe(workspace, NSWorkspace.screensDidSleepNotification, "display", true)
+        observe(workspace, NSWorkspace.screensDidWakeNotification, "display", false)
+        observe(workspace, NSWorkspace.willSleepNotification, "system", true)
+        observe(workspace, NSWorkspace.didWakeNotification, "system", false)
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification, "session", true)
+        observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification, "session", false)
+        observe(distributed, .init("com.apple.screenIsLocked"), "lock", true)
+        observe(distributed, .init("com.apple.screenIsUnlocked"), "lock", false)
+    }
+
+    private func setPaused(_ paused: Bool, reason: String) {
+        if paused {
+            pauseReasons.insert(reason)
+            timer?.invalidate()
+            timer = nil
+            currentFPS = 0
+        } else if pauseReasons.remove(reason) != nil && pauseReasons.isEmpty {
+            let now = CACurrentMediaTime()
+            lastMouse = NSEvent.mouseLocation
+            noteActivity(now)
+            lastBusy = now
+            lastDrawKey = ""
+            setFrameRate(60)
+            tick()
+        }
+    }
+
     func tick() {
+        guard pauseReasons.isEmpty else { return }
         let now = CACurrentMediaTime()
         guard let button = statusItem.button, let win = button.window else { return }
 
@@ -717,6 +758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Animasyon zamanlayıcısının hızını değiştir (aynıysa dokunma)
     func setFrameRate(_ fps: Double) {
+        guard pauseReasons.isEmpty else { return }
         if fps == currentFPS, timer != nil { return }
         currentFPS = fps
         timer?.invalidate()
