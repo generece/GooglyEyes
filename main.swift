@@ -108,6 +108,13 @@ final class Eye {
 
     /// target: bebeğin gitmek istediği ofset; maxR: gidebileceği en uzak mesafe
     func step(target: CGPoint, maxR: CGFloat) {
+        // Görünmeyen titreşimlerin iki çizim eşiği arasında gidip gelmesini önle.
+        if hypot(target.x - pos.x, target.y - pos.y) < 0.015,
+           hypot(vel.x, vel.y) < 0.005, hypot(target.x, target.y) <= maxR {
+            pos = target
+            vel = .zero
+            return
+        }
         // yay + sönüm → hafif "googly" sallantı
         let k: CGFloat = 0.22, damping: CGFloat = 0.72
         vel.x = (vel.x + (target.x - pos.x) * k) * damping
@@ -125,6 +132,35 @@ final class Eye {
 }
 
 enum Special { case none, roll, cross, spiral }
+
+// Fizik tam hassasiyette kalır. Yalnızca çizim kararında 1/8 pt kullan.
+struct EyeFrame: Equatable {
+    let x, y: Int
+    let closed: Bool
+    init(_ eye: Eye, closed: Bool) {
+        self.closed = closed
+        x = closed ? 0 : Int((eye.pos.x * 8).rounded())
+        y = closed ? 0 : Int((eye.pos.y * 8).rounded())
+    }
+}
+
+struct MenuFrame: Equatable {
+    let left, right: EyeFrame
+    let surprise, fear, droop: Int
+    let color, glasses, brows: Int
+    let tint: Double
+    let recordPhase, count: Int
+}
+
+struct EyeCadence {
+    private var lastMotion = -Double.infinity
+
+    mutating func rate(now: Double, sleeping: Bool, moving: Bool) -> Double {
+        if sleeping { return 12 }
+        if moving { lastMotion = now }
+        return now - lastMotion < 0.18 ? 60 : 10
+    }
+}
 
 // MARK: - Uygulama
 
@@ -168,8 +204,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var previousApp: NSRunningApplication?
     var annotationWindows: [AnnotationWindowController] = []
     var videoDownloads = 0
-    var lastDrawKey = ""
-    var lastBusy: CFTimeInterval = 0
+    var lastDrawKey: MenuFrame?
+    var cadence = EyeCadence()
     var currentFPS: Double = 0
 
     // görsel boyutlar (pt) — göz boyu menü çubuğu yüksekliğine göre ayarlanır
@@ -617,8 +653,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let now = CACurrentMediaTime()
             lastMouse = NSEvent.mouseLocation
             noteActivity(now)
-            lastBusy = now
-            lastDrawKey = ""
+            cadence = EyeCadence()
+            lastDrawKey = nil
             setFrameRate(60)
             tick()
         }
@@ -634,10 +670,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let size = min(28, max(20, bh - 2))
         if size != eyeSize || bh != barHeight {
             eyeSize = size; barHeight = bh
-            lastDrawKey = ""
+            lastDrawKey = nil
         }
         let wantLength = eyesWidth + (sleeping ? zzzWidth : 0) + (recording ? recDotWidth : 0) + (collecting ? badgeWidth : 0)
-        if abs(statusItem.length - wantLength) > 0.1 { statusItem.length = wantLength; lastDrawKey = "" }
+        if abs(statusItem.length - wantLength) > 0.1 { statusItem.length = wantLength; lastDrawKey = nil }
 
         // basılı tutulan tuşlar: sol → sol göz, sağ → sağ göz kapalı kalır
         let pressed = NSEvent.pressedMouseButtons
@@ -647,12 +683,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let mouse = NSEvent.mouseLocation
 
         // çöp kutusu korkusu: Dock'taki çöp kutusunun üstündeyken ya da çöp kutusu penceresi açıkken
-        if now - lastTrashCheck > 1.0 {
+        if !sleeping && now - lastTrashCheck > 1.0 {
             lastTrashCheck = now
             trashOpen = TrashWatch.trashWindowOpen()
         }
         var overTrash = false
-        if let f = TrashWatch.trashFrame(now), let primary = NSScreen.screens.first {
+        if !sleeping, let f = TrashWatch.trashFrame(now), let primary = NSScreen.screens.first {
             let p = CGPoint(x: mouse.x, y: primary.frame.maxY - mouse.y)   // AX koordinatları: sol-üst orijin
             overTrash = f.insetBy(dx: -3, dy: -3).contains(p)
         }
@@ -703,6 +739,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if (special == .roll && st > 1.3) || (special == .cross && st > 1.5)
             || (special == .spiral && st > spiralDuration) { special = .none }
 
+        if sleeping {
+            // Zzz animasyonu sürerken kapalı gözlerin fiziği ve ekran dönüşümü gereksiz.
+            setFrameRate(cadence.rate(now: now, sleeping: true, moving: false))
+            button.image = renderEyes(now: now, surprise: 0)
+            lastDrawKey = nil
+            return
+        }
+
         // hedefler
         let bRect = win.convertToScreen(button.convert(button.bounds, to: nil))
         let centers = (0..<2).map { i in
@@ -737,21 +781,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // değişmediyse yeniden çizme (CPU dostu)
         let sAmt = surpriseAmount(now)
-        var key = [leftEye, rightEye].map {
-            String(format: "%.2f,%.2f,%d", $0.pos.x, $0.pos.y, $0.isClosed ? 1 : 0)
-        }.joined(separator: "|") + String(format: "|%.3f|%d|%.3f", sAmt, sleeping ? 1 : 0, fear)
-        if sleeping { key += "|\(Int(now * 12))" }
-        if special == .spiral || fear > 0.01 { key += "|s\(Int(now * 60))" }
-        key += String(format: "|d%.3f|c%d|g%d|b%d", droop, Pref.eyeColor, Pref.glasses, Pref.brows)
-        if now < tintUntil { key += "|t\(Int(now * 10))" }
-        if recording { key += "|r\(Int(now * 3))" }
-        if collecting { key += "|k\(collected.count)" }
-        // Pil dostu: hareket yokken saniyede 10 kare, bir şey değişince hemen 60 kareye çık
-        let changed = key != lastDrawKey
-        if changed { lastBusy = now }
-        let idle = sleeping || now - lastBusy > 1.5
-        setFrameRate(idle ? (sleeping ? 12 : 10) : 60)
-        if !changed { return }
+        func frame(_ eye: Eye) -> EyeFrame {
+            EyeFrame(eye, closed: eyeClosed(eye, surprise: sAmt))
+        }
+        let key = MenuFrame(left: frame(leftEye), right: frame(rightEye),
+                            surprise: Int((sAmt * 128).rounded()), fear: Int((fear * 128).rounded()),
+                            droop: Int((droop * 128).rounded()),
+                            color: Pref.eyeColor, glasses: Pref.glasses, brows: Pref.brows,
+                            tint: now < tintUntil ? tintUntil : 0,
+                            recordPhase: recording ? Int(now * 1.5) % 2 : -1,
+                            count: collecting ? collected.count : -1)
+        // Rozet, kayıt noktası ve sabit renk değişimleri hızlı döngüyü tetiklemez.
+        let animated = special == .spiral || fear > 0.01
+        let moving = animated || dizzy || special == .roll || droop != droopTarget
+            || (now - surpriseStart < surpriseDuration && (!capturing || sAmt < 1))
+            || key.left != lastDrawKey?.left || key.right != lastDrawKey?.right
+        setFrameRate(cadence.rate(now: now, sleeping: sleeping, moving: moving))
+        guard animated || key != lastDrawKey else { return }
         lastDrawKey = key
         button.image = renderEyes(now: now, surprise: sAmt)
     }
@@ -803,10 +849,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return img
     }
 
+    private func eyeClosed(_ eye: Eye, surprise s: CGFloat) -> Bool {
+        sleeping || (eye.isClosed && s < 0.01) || (eye.held && !capturing)
+    }
+
     func drawEye(_ eye: Eye, index: Int, center c: CGPoint, surprise s: CGFloat, now: CFTimeInterval) {
         let k = eyeScale
         let es = eyeSize * k
-        if sleeping || (eye.isClosed && s < 0.01) || (eye.held && !capturing) {
+        if eyeClosed(eye, surprise: s) {
             // kapalıyken: göz akı açık kalır, üstünde siyah tire, en üstte kubbe parlaması
             let sRect = NSRect(x: c.x - es / 2, y: c.y - es / 2, width: es, height: es)
             Tex.sclera.draw(in: sRect)
@@ -1213,7 +1263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if collecting, let cg = NSBitmapImageRep(data: data)?.cgImage {
             collected.append(cg)
-            lastDrawKey = ""
+            lastDrawKey = nil
             surprise(0.7)
             toast("\(collected.count). görüntü eklendi · bitince menüden Birleştir")
             return
@@ -2058,11 +2108,11 @@ extension AppDelegate {
 
     @objc func toggleCollect() {
         if collecting {
-            collecting = false; collected = []; lastDrawKey = ""
+            collecting = false; collected = []; lastDrawKey = nil
             toast("Birleştirme iptal edildi")
             return
         }
-        collecting = true; collected = []; lastDrawKey = ""
+        collecting = true; collected = []; lastDrawKey = nil
         toast("Birleştirme açık: ekran görüntüsü al, hepsi birikir", duration: 2.6)
     }
 
@@ -2071,7 +2121,7 @@ extension AppDelegate {
 
     func mergeCollected(horizontal: Bool) {
         let imgs = collected
-        collecting = false; collected = []; lastDrawKey = ""
+        collecting = false; collected = []; lastDrawKey = nil
         guard imgs.count >= 2, let merged = ImageTools.merge(imgs, horizontal: horizontal), let data = ImageTools.png(merged) else {
             toast("Birleştirilemedi"); return
         }
@@ -2140,7 +2190,7 @@ extension AppDelegate {
         recordClock?.invalidate(); recordClock = nil
         statusItem.button?.action = nil
         statusItem.menu = buildMenu()
-        lastDrawKey = ""
+        lastDrawKey = nil
     }
 
     func stopRecording() {
