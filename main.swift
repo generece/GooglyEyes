@@ -982,6 +982,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             trackingRoot = root
             trackingStyle = style
         }
+        // NSEvent ekran koordinatlarında +Y yukarıdır. Menü çubuğunun katman
+        // zincirindeki ters ekseni yalnızca kendi çizim grubumuzda dengele.
+        let flipped = host.contentsAreFlipped()
+        if trackingRoot?.isGeometryFlipped != flipped {
+            trackingRoot?.isGeometryFlipped = flipped
+        }
         trackingRoot?.position = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
         guard pupils.count == 2, let clip = pupils.first?.superlayer else { return false }
         let radius = clip.bounds.width / 2
