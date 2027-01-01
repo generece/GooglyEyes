@@ -157,20 +157,41 @@ struct SleepStyle: Equatable {
     let glasses, brows: Int
 
     static let cycle = 2.8
-    static let count = 34
+    static let count = Int((cycle * 8).rounded())
     static func index(elapsed: Double) -> Int {
         let t = max(0, elapsed).truncatingRemainder(dividingBy: cycle)
         return min(count - 1, Int(t / cycle * Double(count)))
     }
 }
 
+// Keep the original 60 Hz spring, independent of the drawing frequency.
+struct SpringClock {
+    private var previous: Double?
+    private var remainder = 0.0
+
+    mutating func steps(at now: Double, active: Bool) -> Int {
+        defer { previous = now }
+        guard active, let last = previous, now >= last, now - last < 0.1 else {
+            remainder = 0
+            return 2
+        }
+        let ticks = (now - last) * 60 + remainder
+        let steps = Int(ticks + 1e-8)
+        remainder = max(0, ticks - Double(steps))
+        return steps
+    }
+}
+
 struct EyeCadence {
+    static let active = 30.0
+    static let idle = 5.0
+    static let asleep = 8.0
     private var lastMotion = -Double.infinity
 
     mutating func rate(now: Double, sleeping: Bool, moving: Bool) -> Double {
-        if sleeping { return 12 }
+        if sleeping { return Self.asleep }
         if moving { lastMotion = now }
-        return now - lastMotion < 0.18 ? 60 : 10
+        return now - lastMotion < 0.18 ? Self.active : Self.idle
     }
 }
 
@@ -218,6 +239,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var videoDownloads = 0
     var lastDrawKey: MenuFrame?
     var cadence = EyeCadence()
+    private var springClock = SpringClock()
+    private var motionMonitors: [Any] = []
     var currentFPS: Double = 0
 
     // görsel boyutlar (pt) — göz boyu menü çubuğu yüksekliğine göre ayarlanır
@@ -263,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installEditMenu()
 
         observeVisibility()
-        setFrameRate(60)
+        setFrameRate(EyeCadence.active)
 
         // Ekranın herhangi bir yerinde tık: sol → sol göz, sağ → sağ göz
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
@@ -291,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func handleClick(_ e: NSEvent) {
         guard pauseReasons.isEmpty else { return }
         noteActivity(CACurrentMediaTime())
+        requestFrame()
         if capturing { return }
         if e.type == .leftMouseDown { leftEye.blink() } else { rightEye.blink() }
     }
@@ -539,6 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func playMove(_ sender: NSMenuItem) {
         let now = CACurrentMediaTime()
         if sender.tag != 208 { sleeping = false; lastActivity = now }
+        requestFrame()
         switch sender.tag - 200 {
         case 1: leftEye.blink(0.25); rightEye.blink(0.25)
         case 2: (Bool.random() ? leftEye : rightEye).blink(0.35)
@@ -591,6 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func surprise(_ strength: CGFloat) {
+        requestFrame()
         surpriseStart = CACurrentMediaTime()
         surpriseStrength = strength
         leftEye.closedUntil = 0; rightEye.closedUntil = 0
@@ -661,6 +687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setPaused(_ paused: Bool, reason: String) {
         if paused {
             stopZzz()
+            watchMotion(false)
             pauseReasons.insert(reason)
             timer?.invalidate()
             timer = nil
@@ -670,8 +697,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastMouse = NSEvent.mouseLocation
             noteActivity(now)
             cadence = EyeCadence()
+            springClock = SpringClock()
             lastDrawKey = nil
-            setFrameRate(60)
+            setFrameRate(EyeCadence.active)
             tick()
         }
     }
@@ -680,6 +708,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard pauseReasons.isEmpty else { return }
         let now = CACurrentMediaTime()
         guard let button = statusItem.button, let win = button.window else { return }
+
+        let steps = springClock.steps(at: now, active: currentFPS == EyeCadence.active)
 
         // menü çubuğu yüksekliğine göre boyut (çentikli ekranlarda daha büyük)
         let bh = max(22, button.bounds.height)
@@ -709,10 +739,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overTrash = f.insetBy(dx: -3, dy: -3).contains(p)
         }
         let scared = (overTrash || trashOpen || now < forcedFearUntil) && !sleeping
-        fear += ((scared ? 1 : 0) - fear) * (scared ? 0.25 : 0.07)
+        for _ in 0..<steps { fear += ((scared ? 1 : 0) - fear) * (scared ? 0.25 : 0.07) }
         if fear < 0.003 { fear = 0 }
 
-        if hypot(mouse.x - lastMouse.x, mouse.y - lastMouse.y) > 0.5 {
+        let mouseMoved = hypot(mouse.x - lastMouse.x, mouse.y - lastMouse.y) > 0.5
+        if mouseMoved {
             noteActivity(now)
             trackShake(now, mouse.x)
         }
@@ -724,7 +755,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastAmbientCheck = now
             droopTarget = Pref.ambient ? Costume.ambientDroop() : 0
         }
-        droop += (droopTarget - droop) * 0.05
+        for _ in 0..<steps { droop += (droopTarget - droop) * 0.05 }
         if abs(droop - droopTarget) < 0.002 { droop = droopTarget }
 
         // uyku
@@ -775,7 +806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if dizzy {
             let p = CGFloat((now - dizzyStart) / dizzyDuration)
-            spinPhase += (32 * (1 - p) * (1 - p) + 3) / 60     // çılgın dönüş, yavaşlayarak sersemleme
+            spinPhase += (32 * (1 - p) * (1 - p) + 3) * CGFloat(steps) / 60     // çılgın dönüş, yavaşlayarak sersemleme
         }
         for (i, eye) in [leftEye, rightEye].enumerated() {
             let c = centers[i]
@@ -797,7 +828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let reach = min(1, d / (eyeSize * 0.45)) * maxR
                 target = CGPoint(x: dx / d * reach, y: dy / d * reach)
             }
-            eye.step(target: target, maxR: maxR)
+            for _ in 0..<steps { eye.step(target: target, maxR: maxR) }
         }
 
         // değişmediyse yeniden çizme (CPU dostu)
@@ -814,7 +845,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             count: collecting ? collected.count : -1)
         // Rozet, kayıt noktası ve sabit renk değişimleri hızlı döngüyü tetiklemez.
         let animated = special == .spiral || fear > 0.01
-        let moving = animated || dizzy || special == .roll || droop != droopTarget
+        let moving = mouseMoved || animated || dizzy || special == .roll || droop != droopTarget
             || (now - surpriseStart < surpriseDuration && (!capturing || sAmt < 1))
             || key.left != lastDrawKey?.left || key.right != lastDrawKey?.right
         setFrameRate(cadence.rate(now: now, sleeping: sleeping, moving: moving))
@@ -823,13 +854,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = renderEyes(now: now, surprise: sAmt)
     }
 
+    // İlk hareket 200 ms beklemesin. Aktif takipte her fare olayını işlemekten kaçın.
+    private func requestFrame() {
+        guard pauseReasons.isEmpty, currentFPS < EyeCadence.active else { return }
+        timer?.fireDate = Date()
+    }
+
+    private func watchMotion(_ enabled: Bool) {
+        if !enabled {
+            for monitor in motionMonitors { NSEvent.removeMonitor(monitor) }
+            motionMonitors.removeAll()
+            return
+        }
+        guard motionMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        if let token = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            self?.requestFrame()
+        }) { motionMonitors.append(token) }
+        if let token = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.requestFrame()
+            return event
+        }) { motionMonitors.append(token) }
+    }
+
     /// Animasyon zamanlayıcısının hızını değiştir (aynıysa dokunma)
     func setFrameRate(_ fps: Double) {
         guard pauseReasons.isEmpty else { return }
         if fps == currentFPS, timer != nil { return }
+        watchMotion(fps < EyeCadence.active)
         currentFPS = fps
         timer?.invalidate()
         let t = Timer(timeInterval: 1.0 / fps, repeats: true) { [weak self] _ in self?.tick() }
+        t.fireDate = Date(timeIntervalSinceNow: 1 / fps)
         t.tolerance = 0.2 / fps              // sistemin uyanmaları birleştirmesine izin ver
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -1325,6 +1381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func endCapture() {
         capturing = false
         surpriseStrength = 1.0
+        requestFrame()
         surpriseStart = CACurrentMediaTime() - 0.14 * surpriseDuration
     }
 

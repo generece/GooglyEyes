@@ -12,6 +12,9 @@ cat <<'SWIFT'
 final class Harness {
     var pauseReasons = Set<String>()
     var timer: Timer?
+    var springClock = SpringClock()
+    var watching = false
+    func watchMotion(_ enabled: Bool) { watching = enabled }
     var currentFPS = 0.0
     var lastMouse = NSPoint.zero
     var cadence = EyeCadence()
@@ -33,33 +36,49 @@ let variants = orders(["lock", "session", "system", "display"])
 for a in variants {
     for b in variants {
         let app = Harness()
-        app.setFrameRate(12)
+        app.setFrameRate(8)
+        precondition(app.watching)
         let old = app.timer!
         for x in a {
             app.setPaused(true, reason: x)
             app.setPaused(true, reason: x)
-            app.setFrameRate(60)
-            precondition(!old.isValid && app.timer == nil)
+            app.setFrameRate(30)
+            precondition(!app.watching && !old.isValid && app.timer == nil)
         }
         for x in b.dropLast() {
             app.setPaused(false, reason: x)
             precondition(app.timer == nil)
         }
         for _ in 0..<2 { app.setPaused(false, reason: b.last!) }
-        precondition(app.timer!.isValid && app.currentFPS == 60 && app.ticks == 1)
+        precondition(app.timer!.isValid && app.currentFPS == 30 && app.ticks == 1)
         app.timer?.invalidate()
     }
 }
 precondition(!Pref.randomBehaviors && Pref.sleepAfter == 45)
-let indices = (0..<1000).map { SleepStyle.index(elapsed: Double($0) / 12) }
+let indices = (0..<1000).map { SleepStyle.index(elapsed: Double($0) / 8) }
 precondition(Set(indices) == Set(0..<SleepStyle.count))
 precondition(SleepStyle.index(elapsed: 0) == SleepStyle.index(elapsed: SleepStyle.cycle))
 var cadence = EyeCadence()
-precondition(cadence.rate(now: 0, sleeping: false, moving: false) == 10)
-precondition(cadence.rate(now: 1, sleeping: false, moving: true) == 60)
-precondition(cadence.rate(now: 1.15, sleeping: false, moving: false) == 60)
-precondition(cadence.rate(now: 1.19, sleeping: false, moving: false) == 10)
-precondition(cadence.rate(now: 2, sleeping: true, moving: true) == 12)
+precondition(cadence.rate(now: 0, sleeping: false, moving: false) == 5)
+precondition(cadence.rate(now: 1, sleeping: false, moving: true) == 30)
+precondition(cadence.rate(now: 1.15, sleeping: false, moving: false) == 30)
+precondition(cadence.rate(now: 1.19, sleeping: false, moving: false) == 5)
+precondition(cadence.rate(now: 2, sleeping: true, moving: true) == 8)
+var clock = SpringClock()
+let original = Eye(), trial = Eye()
+for frame in 0..<300 {
+    let target = CGPoint(x: 3 * cos(Double(frame)/8), y: 3 * sin(Double(frame)/8))
+    for _ in 0..<2 { original.step(target: target, maxR: 4) }
+    for _ in 0..<clock.steps(at: Double(frame)/30, active: true) {
+        trial.step(target: target, maxR: 4)
+    }
+    precondition(original.pos == trial.pos && original.vel == trial.vel)
+}
+precondition(clock.steps(at: 200, active: false) == 2)
+precondition(clock.steps(at: 200.05, active: true) == 3)
+precondition(clock.steps(at: 200.1, active: true) == 3)
+precondition(clock.steps(at: 900, active: true) == 2)
+print("PASS: 300 matched spring frames, jitter, resume and idle")
 let eye = Eye()
 let openFrame = EyeFrame(eye, closed: false)
 eye.blink()
