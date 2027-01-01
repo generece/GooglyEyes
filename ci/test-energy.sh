@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 {
 echo 'import Cocoa'
+sed -n '/^enum Pref {/,/^}/p' main.swift
 sed -n '/^final class Eye {/,/^\/\/ MARK: - Uygulama/p' main.swift
 cat <<'SWIFT'
 final class Harness {
@@ -48,6 +49,10 @@ for a in variants {
         app.timer?.invalidate()
     }
 }
+precondition(!Pref.randomBehaviors && Pref.sleepAfter == 45)
+let indices = (0..<1000).map { SleepStyle.index(elapsed: Double($0) / 12) }
+precondition(Set(indices) == Set(0..<SleepStyle.count))
+precondition(SleepStyle.index(elapsed: 0) == SleepStyle.index(elapsed: SleepStyle.cycle))
 var cadence = EyeCadence()
 precondition(cadence.rate(now: 0, sleeping: false, moving: false) == 10)
 precondition(cadence.rate(now: 1, sleeping: false, moving: true) == 60)
@@ -77,4 +82,4 @@ print("PASS: 576 pause orders, cadence, blink, redraw thresholds, 360 targets")
 SWIFT
 } > "$tmp/main.swift"
 swiftc -module-cache-path "$PWD/build/cache" "$tmp/main.swift" -o "$tmp/test"
-"$tmp/test"
+"$tmp/test" -randomBehaviors NO -sleepAfter 45

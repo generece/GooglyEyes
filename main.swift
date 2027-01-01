@@ -41,11 +41,11 @@ enum Pref {
     static let d = UserDefaults.standard
     /// saniye; 0 = uyku kapalı
     static var sleepAfter: Double {
-        get { d.object(forKey: "sleepAfter") as? Double ?? 60 }
+        get { d.object(forKey: "sleepAfter") == nil ? 60 : d.double(forKey: "sleepAfter") }
         set { d.set(newValue, forKey: "sleepAfter") }
     }
     static var randomBehaviors: Bool {
-        get { d.object(forKey: "randomBehaviors") as? Bool ?? true }
+        get { d.object(forKey: "randomBehaviors") == nil || d.bool(forKey: "randomBehaviors") }
         set { d.set(newValue, forKey: "randomBehaviors") }
     }
     /// 0: MP4, 1: GIF
@@ -152,6 +152,18 @@ struct MenuFrame: Equatable {
     let recordPhase, count: Int
 }
 
+struct SleepStyle: Equatable {
+    let height, scale: CGFloat
+    let glasses, brows: Int
+
+    static let cycle = 2.8
+    static let count = 34
+    static func index(elapsed: Double) -> Int {
+        let t = max(0, elapsed).truncatingRemainder(dividingBy: cycle)
+        return min(count - 1, Int(t / cycle * Double(count)))
+    }
+}
+
 struct EyeCadence {
     private var lastMotion = -Double.infinity
 
@@ -225,6 +237,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastActivity = CACurrentMediaTime()
     var sleeping = false
     var sleepStart: CFTimeInterval = 0
+    private var sleepStyle: SleepStyle?
+    private var sleepFrames = [Int: NSImage]()
     var shakeSamples: [(t: CFTimeInterval, x: CGFloat)] = []
     var dizzyStart: CFTimeInterval = -100
     let dizzyDuration: CFTimeInterval = 2.4
@@ -742,7 +756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if sleeping {
             // Zzz animasyonu sürerken kapalı gözlerin fiziği ve ekran dönüşümü gereksiz.
             setFrameRate(cadence.rate(now: now, sleeping: true, moving: false))
-            button.image = renderEyes(now: now, surprise: 0)
+            button.image = sleepingImage(now: now, scale: win.backingScaleFactor)
             lastDrawKey = nil
             return
         }
@@ -812,6 +826,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.tolerance = 0.2 / fps              // sistemin uyanmaları birleştirmesine izin ver
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    // Zzz döngüsünü kare başına yalnız bir kez rasterle. Kayıt ve sayaç canlı kalmalı.
+    private func sleepingImage(now: Double, scale: CGFloat) -> NSImage {
+        guard !recording, !collecting else { return renderEyes(now: now, surprise: 0) }
+        let style = SleepStyle(height: barHeight, scale: scale, glasses: Pref.glasses, brows: Pref.brows)
+        if sleepStyle != style {
+            sleepFrames.removeAll()
+            sleepStyle = style
+        }
+        let index = SleepStyle.index(elapsed: now - sleepStart)
+        if let cached = sleepFrames[index] { return cached }
+        let time = sleepStart + Double(index) * SleepStyle.cycle / Double(SleepStyle.count)
+        let frame = renderEyes(now: time, surprise: 0)
+        let size = frame.size
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                pixelsWide: Int(ceil(size.width * scale)), pixelsHigh: Int(ceil(size.height * scale)),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32) else { return frame }
+        bitmap.size = size
+        guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return frame }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        let bounds = NSRect(origin: .zero, size: size)
+        context.cgContext.clear(bounds)
+        frame.draw(in: bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        let image = NSImage(size: size)
+        image.addRepresentation(bitmap)
+        sleepFrames[index] = image
+        return image
     }
 
     func renderEyes(now: CFTimeInterval, surprise s: CGFloat) -> NSImage {
@@ -967,7 +1012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Küçükten büyüğe sırayla beliren, hafifçe salınan "z Z Z"
     func drawZzz(x0: CGFloat, height h: CGFloat, now: CFTimeInterval) {
-        let cycle = 2.8
+        let cycle = SleepStyle.cycle
         let t = (now - sleepStart).truncatingRemainder(dividingBy: cycle)
         let specs: [(size: CGFloat, x: CGFloat, y: CGFloat, delay: Double)] = [
             (h * 0.32, x0,            h * 0.10, 0.0),
@@ -981,7 +1026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let fadeOutStart = cycle - 0.45
             if t > fadeOutStart { alpha *= max(0, 1 - (t - fadeOutStart) / 0.45) }
             if alpha <= 0 { continue }
-            let bob = CGFloat(sin(now * 2.4 + Double(i))) * h * 0.025
+            let bob = CGFloat(sin(t * 2 * .pi / cycle + Double(i))) * h * 0.025
             let rise = CGFloat(min(1, local / 0.35)) * h * 0.04
             ZGlyph.draw(in: NSRect(x: z.x, y: z.y + bob + rise - h * 0.04, width: z.size * 0.82, height: z.size),
                         alpha: CGFloat(alpha))
