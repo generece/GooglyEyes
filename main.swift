@@ -238,7 +238,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var sleeping = false
     var sleepStart: CFTimeInterval = 0
     private var sleepStyle: SleepStyle?
-    private var sleepFrames = [Int: NSImage]()
+    private var zLayer: CALayer?
+    private var zFrames = [CGImage]()
     var shakeSamples: [(t: CFTimeInterval, x: CGFloat)] = []
     var dizzyStart: CFTimeInterval = -100
     let dizzyDuration: CFTimeInterval = 2.4
@@ -659,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setPaused(_ paused: Bool, reason: String) {
         if paused {
+            stopZzz()
             pauseReasons.insert(reason)
             timer?.invalidate()
             timer = nil
@@ -756,10 +758,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if sleeping {
             // Zzz animasyonu sürerken kapalı gözlerin fiziği ve ekran dönüşümü gereksiz.
             setFrameRate(cadence.rate(now: now, sleeping: true, moving: false))
-            button.image = sleepingImage(now: now, scale: win.backingScaleFactor)
+            if recording || collecting || !showZzz(on: button, scale: win.backingScaleFactor, now: now) {
+                stopZzz()
+                button.image = renderEyes(now: now, surprise: 0)
+            }
             lastDrawKey = nil
             return
         }
+
+        stopZzz()
 
         // hedefler
         let bRect = win.convertToScreen(button.convert(button.bounds, to: nil))
@@ -828,38 +835,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = t
     }
 
-    // Zzz döngüsünü kare başına yalnız bir kez rasterle. Kayıt ve sayaç canlı kalmalı.
-    private func sleepingImage(now: Double, scale: CGFloat) -> NSImage {
-        guard !recording, !collecting else { return renderEyes(now: now, surprise: 0) }
-        let style = SleepStyle(height: barHeight, scale: scale, glasses: Pref.glasses, brows: Pref.brows)
-        if sleepStyle != style {
-            sleepFrames.removeAll()
-            sleepStyle = style
-        }
-        let index = SleepStyle.index(elapsed: now - sleepStart)
-        if let cached = sleepFrames[index] { return cached }
-        let time = sleepStart + Double(index) * SleepStyle.cycle / Double(SleepStyle.count)
-        let frame = renderEyes(now: time, surprise: 0)
-        let size = frame.size
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
-                pixelsWide: Int(ceil(size.width * scale)), pixelsHigh: Int(ceil(size.height * scale)),
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32) else { return frame }
-        bitmap.size = size
-        guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return frame }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = context
-        let bounds = NSRect(origin: .zero, size: size)
-        context.cgContext.clear(bounds)
-        frame.draw(in: bounds)
-        NSGraphicsContext.restoreGraphicsState()
-        let image = NSImage(size: size)
-        image.addRepresentation(bitmap)
-        sleepFrames[index] = image
-        return image
+    private func stopZzz() {
+        guard let layer = zLayer else { return }
+        layer.removeAllAnimations()
+        layer.removeFromSuperlayer()
+        zLayer = nil
     }
 
-    func renderEyes(now: CFTimeInterval, surprise s: CGFloat) -> NSImage {
+    // Kapalı gözler düğmede sabit kalır. Yalnız Zzz katmanı hareket eder.
+    private func showZzz(on button: NSStatusBarButton, scale: CGFloat, now: Double) -> Bool {
+        if !button.wantsLayer { button.wantsLayer = true }
+        guard let host = button.layer else { return false }
+        let style = SleepStyle(height: barHeight, scale: scale, glasses: Pref.glasses, brows: Pref.brows)
+        let size = NSSize(width: eyesWidth + zzzWidth, height: barHeight)
+        let rect = CGRect(x: (host.bounds.width - size.width) / 2,
+                          y: (host.bounds.height - size.height) / 2,
+                          width: size.width, height: size.height)
+        if let layer = zLayer, layer.superlayer === host, style == sleepStyle,
+           layer.frame == rect, layer.animation(forKey: "zzz") != nil { return true }
+        stopZzz()
+        if sleepStyle?.height != style.height || sleepStyle?.scale != scale || zFrames.isEmpty {
+            zFrames = makeZzzFrames(size: size, scale: scale)
+        }
+        guard zFrames.count == SleepStyle.count else { return false }
+        sleepStyle = style
+        button.image = renderEyes(now: now, surprise: 0, includeZzz: false)
+        let layer = CALayer()
+        layer.contentsScale = scale
+        layer.frame = rect
+        layer.contents = zFrames[SleepStyle.count / 2]
+        host.addSublayer(layer)
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = zFrames
+        animation.calculationMode = .discrete
+        animation.duration = SleepStyle.cycle
+        animation.repeatCount = .infinity
+        animation.timeOffset = (now - sleepStart).truncatingRemainder(dividingBy: SleepStyle.cycle)
+        layer.add(animation, forKey: "zzz")
+        zLayer = layer
+        return true
+    }
+
+    private func makeZzzFrames(size: NSSize, scale: CGFloat) -> [CGImage] {
+        var frames = [CGImage]()
+        for index in 0..<SleepStyle.count {
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                    pixelsWide: Int(ceil(size.width * scale)), pixelsHigh: Int(ceil(size.height * scale)),
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32) else { return [] }
+            bitmap.size = size
+            guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return [] }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            let bounds = NSRect(origin: .zero, size: size)
+            context.cgContext.clear(bounds)
+            let t = Double(index) * SleepStyle.cycle / Double(SleepStyle.count)
+            drawZzz(x0: eyesWidth - pad + 1, height: size.height, now: sleepStart + t)
+            NSGraphicsContext.restoreGraphicsState()
+            guard let image = bitmap.cgImage else { return [] }
+            frames.append(image)
+        }
+        return frames
+    }
+
+    func renderEyes(now: CFTimeInterval, surprise s: CGFloat, includeZzz: Bool = true) -> NSImage {
         let w = eyesWidth + (sleeping ? zzzWidth : 0) + (recording ? recDotWidth : 0) + (collecting ? badgeWidth : 0)
         let h = barHeight
         let img = NSImage(size: NSSize(width: w, height: h), flipped: false) { [self] _ in
@@ -868,7 +907,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 drawEye(eye, index: i, center: CGPoint(x: cx, y: eyeCenterY(h)), surprise: s, now: now)
             }
             drawAccessories(height: h)
-            if sleeping { drawZzz(x0: eyesWidth - pad + 1, height: h, now: now) }
+            if sleeping && includeZzz { drawZzz(x0: eyesWidth - pad + 1, height: h, now: now) }
             if collecting {
                 // birikmiş görüntü sayısı
                 let d = h * 0.62
