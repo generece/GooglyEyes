@@ -686,6 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setPaused(_ paused: Bool, reason: String) {
         if paused {
+            stopTracking()
             stopZzz()
             watchMotion(false)
             pauseReasons.insert(reason)
@@ -787,6 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             || (special == .spiral && st > spiralDuration) { special = .none }
 
         if sleeping {
+            stopTracking()
             // Zzz animasyonu sürerken kapalı gözlerin fiziği ve ekran dönüşümü gereksiz.
             setFrameRate(cadence.rate(now: now, sleeping: true, moving: false))
             if recording || collecting || !showZzz(on: button, scale: win.backingScaleFactor, now: now) {
@@ -851,6 +853,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setFrameRate(cadence.rate(now: now, sleeping: sleeping, moving: moving))
         guard animated || key != lastDrawKey else { return }
         lastDrawKey = key
+        if !key.left.closed, !key.right.closed, sAmt == 0, fear == 0, special != .spiral,
+           !recording, !collecting, now >= tintUntil, droop == droopTarget {
+            if !button.wantsLayer { button.wantsLayer = true }
+            if let host = button.layer, track(on: host, scale: win.backingScaleFactor, key: key) {
+                if button.image != nil { button.image = nil }
+                return
+            }
+        }
+        stopTracking()
         button.image = renderEyes(now: now, surprise: sAmt)
     }
 
@@ -889,6 +900,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.tolerance = 0.2 / fps              // sistemin uyanmaları birleştirmesine izin ver
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    private struct TrackingStyle: Equatable {
+        let height, scale, droop: CGFloat
+        let color, glasses, brows: Int
+    }
+    private var trackingStyle: TrackingStyle?
+    private var trackingRoot: CALayer?
+    private var pupils = [CALayer]()
+
+    private func stopTracking() {
+        trackingRoot?.removeFromSuperlayer()
+        trackingRoot = nil
+        pupils.removeAll()
+        trackingStyle = nil
+    }
+
+    // Sadece göz bebekleri hareket eder. Katmanların yerel koordinatları Y yukarı.
+    private func track(on host: CALayer, scale: CGFloat, key: MenuFrame) -> Bool {
+        let style = TrackingStyle(height: barHeight, scale: scale, droop: droop,
+                                  color: key.color, glasses: key.glasses, brows: key.brows)
+        let size = NSSize(width: eyesWidth, height: barHeight)
+        let bounds = CGRect(origin: .zero, size: size)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if trackingStyle != style || trackingRoot?.superlayer !== host {
+            stopTracking()
+            func pixels(_ texture: NSImage) -> CGImage? {
+                (texture.representations.first as? NSBitmapImageRep)?.cgImage
+            }
+            guard let iris = pixels(Costume.pupilTexture() ?? Tex.pupil),
+                  let white = pixels(Tex.sclera),
+                  let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                        pixelsWide: Int(ceil(size.width * scale)), pixelsHigh: Int(ceil(size.height * scale)),
+                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32) else { return false }
+            bitmap.size = size
+            guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return false }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            context.cgContext.clear(bounds)
+            let root = CALayer()
+            root.bounds = bounds
+            root.contentsScale = scale
+            let es = eyeSize * eyeScale
+            let ps = pupilSize * eyeScale
+            for i in 0..<2 {
+                let c = CGPoint(x: pad + eyeSize / 2 + CGFloat(i) * (eyeSize + gap), y: eyeCenterY(barHeight))
+                let rect = CGRect(x: c.x - es/2, y: c.y - es/2, width: es, height: es)
+                let base = CALayer()
+                base.frame = rect
+                base.contents = white
+                root.addSublayer(base)
+                let clip = CALayer()
+                clip.frame = rect.insetBy(dx: 0.5, dy: 0.5)
+                clip.cornerRadius = clip.bounds.width / 2
+                clip.masksToBounds = true
+                root.addSublayer(clip)
+                let pupil = CALayer()
+                pupil.bounds = CGRect(x: 0, y: 0, width: ps, height: ps)
+                pupil.contents = iris
+                clip.addSublayer(pupil)
+                pupils.append(pupil)
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(ovalIn: clip.frame).addClip()
+                drawDroop(droop, in: rect)
+                NSGraphicsContext.restoreGraphicsState()
+                Tex.shine.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.9)
+            }
+            drawAccessories(height: barHeight)
+            NSGraphicsContext.restoreGraphicsState()
+            guard let overlay = bitmap.cgImage else { stopTracking(); return false }
+            let front = CALayer()
+            front.frame = bounds
+            front.contentsScale = scale
+            front.contents = overlay
+            root.addSublayer(front)
+            host.addSublayer(root)
+            trackingRoot = root
+            trackingStyle = style
+        }
+        trackingRoot?.position = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+        guard pupils.count == 2, let clip = pupils.first?.superlayer else { return false }
+        let radius = clip.bounds.width / 2
+        let ratio = (radius + 0.5 - pupils[0].bounds.width / 2 - 0.6) / maxR
+        for (i, eye) in [leftEye, rightEye].enumerated() {
+            pupils[i].position = CGPoint(x: radius + eye.pos.x * ratio, y: radius + eye.pos.y * ratio)
+        }
+        return true
     }
 
     private func stopZzz() {
@@ -1051,6 +1152,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // ortama göre uykulu göz kapağı (şaşırınca açılır)
         let lidAmount = droop * (1 - min(1, s * 1.5))
+        drawDroop(lidAmount, in: sRect)
+        NSGraphicsContext.restoreGraphicsState()
+        Tex.shine.draw(in: sRect, from: .zero, operation: .sourceOver, fraction: 0.9)
+    }
+
+    private func drawDroop(_ lidAmount: CGFloat, in sRect: CGRect) {
+        let es = sRect.width
         if lidAmount > 0.01 {
             let lidH = es * lidAmount
             let lid = NSRect(x: sRect.minX, y: sRect.maxY - lidH, width: es, height: lidH)
@@ -1063,8 +1171,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSColor(white: 0.08, alpha: 1).setStroke()
             edge.stroke()
         }
-        NSGraphicsContext.restoreGraphicsState()
-        Tex.shine.draw(in: sRect, from: .zero, operation: .sourceOver, fraction: 0.9)
     }
 
     var hasBrows: Bool { Costume.browOptions[min(max(Pref.brows, 0), Costume.browOptions.count - 1)].tex != nil }

@@ -22,6 +22,7 @@ final class Harness {
     var ticks = 0
     func tick() { ticks += 1 }
     func stopZzz() {}
+    func stopTracking() {}
     func noteActivity(_ now: Double) {}
 SWIFT
 sed -n '/^    private func setPaused(/,/^    }/p; /^    func setFrameRate(/,/^    }/p' main.swift | sed 's/private func setPaused/func setPaused/'
